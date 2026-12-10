@@ -201,7 +201,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                         continue;
                     }
                 }
-                _ if document.is_orphan_dimension_association(obj) => continue,
+                _ if document.is_unwritten_object(obj) => continue,
                 _ => {}
             }
             set.insert(*h);
@@ -453,6 +453,9 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         })?;
 
         // === Drawing modes ===
+        self.write_header_variable("$LIMCHECK", |w| {
+            w.write_i16(70, if hdr.limit_check { 1 } else { 0 })
+        })?;
         self.write_header_variable("$ORTHOMODE", |w| {
             w.write_i16(70, if hdr.ortho_mode { 1 } else { 0 })
         })?;
@@ -478,6 +481,8 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         self.write_header_variable("$FILLETRAD", |w| w.write_double(40, hdr.fillet_radius))?;
         self.write_header_variable("$CHAMFERA", |w| w.write_double(40, hdr.chamfer_distance_a))?;
         self.write_header_variable("$CHAMFERB", |w| w.write_double(40, hdr.chamfer_distance_b))?;
+        self.write_header_variable("$CHAMFERC", |w| w.write_double(40, hdr.chamfer_length))?;
+        self.write_header_variable("$CHAMFERD", |w| w.write_double(40, hdr.chamfer_angle))?;
         self.write_header_variable("$SKETCHINC", |w| w.write_double(40, hdr.sketch_increment))?;
         self.write_header_variable("$SKPOLY", |w| w.write_i16(70, hdr.sketch_type.clamp(0, 2)))?;
         // SKTOLERANCE is application state, not a portable DXF header variable.
@@ -4964,6 +4969,11 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             self.writer
                 .write_double(51, super::degrees(base.horizontal_direction))?;
         }
+        // Insertion rotation of the dimension block (aligned/linear), where AutoCAD writes it.
+        if base.insertion_rotation.abs() > 1e-12 {
+            self.writer
+                .write_double(54, super::degrees(base.insertion_rotation))?;
+        }
         self.writer.write_i16(71, base.attachment_point as i16)?;
         self.writer.write_i16(72, base.line_spacing_style)?;
         self.writer.write_string(3, &base.style_name)?;
@@ -5098,8 +5108,8 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         self.writer.write_entity_type("LARGE_RADIAL_DIMENSION")?;
         self.write_dimension_base(&dim.base, dim.definition_point, 4, owner)?;
         self.writer.write_subclass("AcDbRadialDimensionLarge")?;
-        self.writer.write_point3d(13, dim.jog_point)?;
-        self.writer.write_point3d(14, dim.override_center)?;
+        self.writer.write_point3d(13, dim.override_center)?;
+        self.writer.write_point3d(14, dim.jog_point)?;
         self.writer.write_point3d(15, dim.chord_point)?;
         self.writer.write_double(40, dim.jog_angle)?;
         Ok(())
@@ -6396,7 +6406,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         let mut remaining: Vec<(&Handle, &ObjectType)> = document.objects.iter().collect();
         remaining.sort_by_key(|(handle, _)| handle.value());
         for (handle, object) in remaining {
-            if *handle == root_handle {
+            if *handle == root_handle || document.is_unwritten_object(object) {
                 continue;
             }
             match object {
@@ -6416,7 +6426,9 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 ObjectType::TableTemplate(table) => self.write_table_content_object_dxf(table, true)?,
                 ObjectType::Scale(scale) => self.write_scale(scale)?,
                 ObjectType::ObjectContextData(ctx) => self.write_object_context_data(ctx)?,
-                ObjectType::SortEntitiesTable(table) => self.write_sort_entities_table(table)?,
+                ObjectType::SortEntitiesTable(table) => {
+                    self.write_sort_entities_table(table, document)?
+                }
                 ObjectType::DictionaryVariable(var) => self.write_dictionary_variable(var)?,
                 ObjectType::VisualStyle(obj) => self.write_visualstyle(obj)?,
                 ObjectType::Material(obj) => self.write_material(obj)?,
@@ -6436,7 +6448,6 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                     self.write_block_visibility_parameter(obj)?
                 }
                 ObjectType::DynamicBlock(obj) => self.write_dynamic_block_object_dxf(obj)?,
-                ObjectType::Associative(_) if document.is_orphan_dimension_association(object) => {}
                 ObjectType::Associative(obj) => self.write_associative_object_dxf(obj)?,
                 ObjectType::ClassObject(obj) => self.write_class_object_dxf(obj)?,
                 ObjectType::DataObject(obj) => self.write_data_object_dxf(obj)?,
@@ -9089,6 +9100,11 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 self.writer.write_bool(297, d.flip_arrow1)?;
                 self.writer.write_subclass(d.subtype.subclass_marker())?;
                 let mut wp = |code: i32, p: &crate::types::Vector3| -> Result<()> {
+                    // the large part of a jogged dimension's context has a marker of its own
+                    if code == 12 && matches!(d.subtype, DimSubtype::RadialLarge { .. }) {
+                        self.writer
+                            .write_subclass("AcDbRadialDimensionLargeObjectContextData")?;
+                    }
                     self.writer.write_double(code, p.x)?;
                     self.writer.write_double(code + 10, p.y)?;
                     self.writer.write_double(code + 20, p.z)?;
@@ -9106,9 +9122,12 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                     }
                     DimSubtype::Radial { first_arc_pt } => wp(11, first_arc_pt)?,
                     DimSubtype::RadialLarge {
+                        first_arc_pt,
                         ovr_center,
                         jog_point,
                     } => {
+                        // AutoCAD's order: the radial part (11) under its own marker, then the large part (12, 13)
+                        wp(11, first_arc_pt)?;
                         wp(12, ovr_center)?;
                         wp(13, jog_point)?;
                     }
@@ -9257,7 +9276,11 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
     }
 
     /// Write SortEntitiesTable object
-    fn write_sort_entities_table(&mut self, table: &SortEntitiesTable) -> Result<()> {
+    fn write_sort_entities_table(
+        &mut self,
+        table: &SortEntitiesTable,
+        document: &CadDocument,
+    ) -> Result<()> {
         self.writer.write_string(0, "SORTENTSTABLE")?;
         if table.raw_dxf_version == Some(self.dxf_version) {
             if let Some(raw_dxf_codes) = &table.raw_dxf_codes {
@@ -9278,14 +9301,30 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         // Sort entries by original sort_handle to preserve relative draw order,
         // then assign sequential new handles so ascending order is maintained.
         // Entries for entities that are not written would point at nothing.
-        let entries: Vec<_> = table
+        let mut entries: Vec<(Handle, u64)> = table
             .entries()
             .filter(|entry| {
                 !entry.entity_handle.is_null() && self.handle_is_writable(entry.entity_handle)
             })
+            .map(|entry| (entry.entity_handle, entry.sort_handle.value()))
             .collect();
+        // An entity the table does not list is drawn by its own handle. Renumbering
+        // only the listed ones above every object would draw them over the others,
+        // so the unlisted entities of the block take part with their handle as key.
+        if let Some(record) = document
+            .block_records
+            .iter()
+            .find(|r| r.handle == table.block_owner_handle)
+        {
+            let listed: HashSet<Handle> = entries.iter().map(|e| e.0).collect();
+            for &handle in &record.entity_handles {
+                if !listed.contains(&handle) && self.handle_is_writable(handle) {
+                    entries.push((handle, handle.value()));
+                }
+            }
+        }
         let mut sorted_indices: Vec<usize> = (0..entries.len()).collect();
-        sorted_indices.sort_by_key(|&i| entries[i].sort_handle.value());
+        sorted_indices.sort_by_key(|&i| entries[i].1);
 
         let mut new_handles = vec![Handle::NULL; entries.len()];
         for &idx in &sorted_indices {
@@ -9294,7 +9333,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
 
         // Write entries in original order with new unique handles
         for (i, entry) in entries.iter().enumerate() {
-            self.writer.write_handle(331, entry.entity_handle)?;
+            self.writer.write_handle(331, entry.0)?;
             self.writer.write_handle(5, new_handles[i])?;
         }
 

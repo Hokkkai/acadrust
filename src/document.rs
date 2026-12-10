@@ -2311,7 +2311,7 @@ impl CadDocument {
             "ACDB_ANGDIMOBJECTCONTEXTDATA_CLASS" => "AcDbAngularDimensionObjectContextData",
             "ACDB_DMDIMOBJECTCONTEXTDATA_CLASS" => "AcDbDiametricDimensionObjectContextData",
             "ACDB_RADIMOBJECTCONTEXTDATA_CLASS" => "AcDbRadialDimensionObjectContextData",
-            "ACDB_RADIMLGOBJECTCONTEXTDATA_CLASS" => "AcDbRadialDimensionLargeObjectContextData",
+            "ACDB_RADIMLRGOBJECTCONTEXTDATA_CLASS" | "ACDB_RADIMLGOBJECTCONTEXTDATA_CLASS" => "AcDbRadialDimensionLargeObjectContextData",
             "ACDB_ORDDIMOBJECTCONTEXTDATA_CLASS" => "AcDbOrdinateDimensionObjectContextData",
             "ACDB_HATCHSCALECONTEXTDATA_CLASS" => "AcDbHatchScaleContextData",
             "ACDB_HATCHVIEWCONTEXTDATA_CLASS" => "AcDbHatchViewContextData",
@@ -4686,8 +4686,25 @@ impl CadDocument {
     /// the drawing (erased). Such an association points at nothing a reader
     /// can resolve, so the writers leave it out. One naming no dimension at
     /// all is kept as it was read.
-    pub fn is_orphan_dimension_association(&self, object: &ObjectType) -> bool {
+    /// Also true for the spatial and layer index caches, which AutoCAD rebuilds.
+    pub fn is_unwritten_object(&self, object: &ObjectType) -> bool {
         match object {
+            // AutoCAD's own caches: it rebuilds them, discards the DXF ones and
+            // crashes on a DWG one without its acceleration data.
+            ObjectType::ClassObject(object)
+                if matches!(object.data, crate::objects::ClassObjectData::SpatialIndex(_)) =>
+            {
+                true
+            }
+            ObjectType::DataObject(object)
+                if matches!(object.data, crate::objects::DataObjectData::LayerIndex(_)) =>
+            {
+                true
+            }
+            // the same caches kept as opaque records
+            ObjectType::Unknown { type_name, .. } => {
+                type_name == "SPATIAL_INDEX" || type_name == "LAYER_INDEX"
+            }
             ObjectType::Associative(object) => match &object.data {
                 crate::objects::AssociativeData::DimensionAssociation(association) => {
                     !association.dimension.is_null()
