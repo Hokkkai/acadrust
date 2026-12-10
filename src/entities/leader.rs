@@ -304,14 +304,17 @@ impl Leader {
 
     /// Whether R2000+ AutoCAD draws a hook that is not stored in the vertices.
     ///
-    /// The record has no hook flag after R14. A straight text leader gets a
+    /// The record has no hook flag after R14. A straight text or tolerance
+    /// leader (a tolerance hooks like a text, as AutoCAD writes it) gets a
     /// hook when the last segment's smaller angle to `horizontal_direction`
-    /// is greater than 15°. A spline, a non-text annotation, or fewer than
-    /// two vertices has no hook. The hook segment itself is not one of the
-    /// stored vertices.
+    /// is greater than 15°. A spline, a block or no annotation, or fewer
+    /// than two vertices has no hook. The hook segment itself is not one of
+    /// the stored vertices.
     pub(crate) fn derived_hookline_enabled(&self) -> bool {
-        if self.creation_type != LeaderCreationType::WithText
-            || self.path_type != LeaderPathType::StraightLine
+        if !matches!(
+            self.creation_type,
+            LeaderCreationType::WithText | LeaderCreationType::WithTolerance
+        ) || self.path_type != LeaderPathType::StraightLine
             || self.vertices.len() < 2
         {
             return false;
@@ -613,7 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn r2000_hook_requires_a_straight_text_leader() {
+    fn r2000_hook_requires_a_straight_text_or_tolerance_leader() {
         let mut spline = at_degrees(45.0);
         spline.path_type = LeaderPathType::Spline;
         assert!(!spline.derived_hookline_enabled());
@@ -621,6 +624,10 @@ mod tests {
         let mut block = at_degrees(45.0);
         block.creation_type = LeaderCreationType::WithBlock;
         assert!(!block.derived_hookline_enabled());
+
+        let mut tolerance = at_degrees(45.0);
+        tolerance.creation_type = LeaderCreationType::WithTolerance;
+        assert!(tolerance.derived_hookline_enabled());
 
         let one_point = Leader::from_vertices(vec![Vector3::new(0.0, 0.0, 0.0)]);
         assert!(!one_point.derived_hookline_enabled());
