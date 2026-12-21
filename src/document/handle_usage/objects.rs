@@ -832,6 +832,7 @@ const _: fn(&TableCellBorder) = |v| {
         color: _,
         is_invisible: _,
         double_line_spacing: _,
+        line_type: _,
     } = v;
 };
 
