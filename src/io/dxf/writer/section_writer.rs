@@ -12735,8 +12735,14 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             if f & 0x08 != 0 {
                 self.write_table_cell_color(64, style.content_color)?;
             }
-            if f & 0x10 != 0 && !style.text_style_name.is_empty() {
-                self.writer.write_string(7, &style.text_style_name)?;
+            if f & 0x10 != 0 {
+                let named = style.text_style_handle;
+                let name = Some(&style.text_style_name)
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| self.text_style_names.get(&named?));
+                if let Some(name) = name {
+                    self.writer.write_string(7, name)?;
+                }
             }
             if f & 0x20 != 0 {
                 self.writer.write_double(140, style.text_height)?;
