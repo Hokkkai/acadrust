@@ -23,6 +23,16 @@ pub fn release_of(version: DxfVersion) -> Option<u32> {
     }
 }
 
+/// Further bits AutoCAD sets beside the history flag in the header of the data
+/// of an R2010 and an R2007 file; without them it does not load spline data.
+pub(super) fn header_bits(header: &super::SatHeader) -> u32 {
+    match header.version.major {
+        215 => 24,
+        212 => 26,
+        _ => 0,
+    }
+}
+
 impl SatDocument {
     /// The same data in the format of `release`, or `None` when it cannot be
     /// converted.
