@@ -4410,9 +4410,37 @@ impl<'a> DwgObjectWriter<'a> {
 
     // â”€â”€ MultiLeader â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
+    /// The common data with the ACAD `AcDbSavedByObjectVersion` mark, which
+    /// AutoCAD gives an object of a later kind in an older file, and without
+    /// which it refuses the drawing.
+    fn saved_by_version<'c>(
+        &self,
+        common: &'c EntityCommon,
+        marked: bool,
+    ) -> std::borrow::Cow<'c, EntityCommon> {
+        use crate::xdata::{ExtendedDataRecord, XDataValue};
+        if !marked {
+            return std::borrow::Cow::Borrowed(common);
+        }
+        let mut made = common.clone();
+        let mut acad = made
+            .extended_data
+            .get_record("ACAD")
+            .cloned()
+            .unwrap_or_else(|| ExtendedDataRecord::new("ACAD"));
+        let label = XDataValue::String("AcDbSavedByObjectVersion".to_string());
+        if !acad.values.contains(&label) {
+            acad.values
+                .splice(0..0, [label, XDataValue::Integer16(0)]);
+            made.extended_data.upsert_record(acad);
+        }
+        std::borrow::Cow::Owned(made)
+    }
+
     fn write_light(&mut self, e: &Light) {
         let type_code = self.class_type_code("LIGHT", common::OBJ_LIGHT);
-        self.entity_preamble(type_code, &e.common);
+        let common = self.saved_by_version(&e.common, !self.version.r2010_plus());
+        self.entity_preamble(type_code, &common);
         self.writer.write_bit_long(e.class_version);
         self.writer.write_variable_text(&e.name);
         self.writer.write_bit_long(e.light_type);
@@ -5503,8 +5531,23 @@ impl<'a> DwgObjectWriter<'a> {
 
     fn write_surface(&mut self, e: &Surface) {
         self.pending_has_ds_data = self.needs_acds_section() && e.acis_data.contributes_sab();
-        let type_code = self.class_type_code(e.kind.dxf_name(), common::OBJ_SURFACE);
-        self.entity_preamble(type_code, &e.common);
+        // A NURBS surface is a plain one before R2013, and the two kinds an
+        // R2007 release brought are marked in an older file.
+        let r2013 = self.version.r2013_plus(self.dxf_version);
+        let plain = !r2013 && e.kind == SurfaceKind::Nurb;
+        let kind = if plain {
+            SurfaceKind::Generic
+        } else {
+            e.kind
+        };
+        let marked = !self.version.r2007_plus()
+            && matches!(
+                e.kind,
+                SurfaceKind::Extruded | SurfaceKind::Swept
+            );
+        let type_code = self.class_type_code(kind.dxf_name(), common::OBJ_SURFACE);
+        let common = self.saved_by_version(&e.common, marked);
+        self.entity_preamble(type_code, &common);
 
         let acds = self.needs_acds_section();
         let tail_written = if acds {
@@ -5529,6 +5572,7 @@ impl<'a> DwgObjectWriter<'a> {
         self.writer.write_bit_short(e.v_isolines);
 
         match &e.surface_data {
+            _ if plain => {}
             SurfaceData::Generic | SurfaceData::Plane { .. } => {}
             SurfaceData::Extruded {
                 sweep_entity,
@@ -5739,6 +5783,8 @@ impl<'a> DwgObjectWriter<'a> {
     }
 
     fn write_modeler_block(&mut self, extra: &AcisData) {
+        let older = extra.for_version(self.dxf_version).ok().flatten();
+        let extra = older.as_ref().unwrap_or(extra);
         self.writer.write_bit(false);
         if extra.is_binary && !extra.sab_data.is_empty() {
             self.writer.write_bit_short(2);
@@ -5877,6 +5923,8 @@ impl<'a> DwgObjectWriter<'a> {
     /// Modeler data stored inline as a SAB that ends itself, with no wires or
     /// materials after it.
     pub(super) fn write_inline_acis_data(&mut self, acis: &AcisData) {
+        let older = acis.for_version(self.dxf_version).ok().flatten();
+        let acis = older.as_ref().unwrap_or(acis);
         let converted;
         let acis = if acis.is_binary && !acis.sab_data.is_empty() {
             acis
@@ -5904,6 +5952,8 @@ impl<'a> DwgObjectWriter<'a> {
         silhouettes: &[Silhouette],
         inline: bool,
     ) -> bool {
+        let older = acis.for_version(self.dxf_version).ok().flatten();
+        let acis = older.as_ref().unwrap_or(acis);
         if self.version.r2004_plus() && !acis.is_binary && !acis.sat_data.is_empty() {
             if let Ok(sat) = acis::SatDocument::parse(&acis.sat_data) {
                 let mut binary = acis.clone();

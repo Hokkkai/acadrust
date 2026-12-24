@@ -226,6 +226,13 @@ impl SabWriter {
         // carry); measured: 21800 bodies are rejected with 0/1/4/8 and
         // restored with 12, 22300 bodies restore with 12 too.
         let mut history: u32 = if header.has_history { 1 } else { 0 };
+        // Further bits AutoCAD sets in the data of an R2010 and an R2007 file,
+        // without which it does not load spline data.
+        history |= match header.version.major {
+            215 => 24,
+            212 => 26,
+            _ => 0,
+        };
         if Self::is_asm(header) {
             history |= 12;
         }

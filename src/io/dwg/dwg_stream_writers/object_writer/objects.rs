@@ -348,6 +348,15 @@ impl DwgObjectWriter<'_> {
     /// class, whatever that is) or 0, so readers resolve it to another class
     /// or drop it: it is left out instead.
     pub(super) fn lacks_object_class(&self, object: &ObjectType) -> bool {
+        // The history of a solid came with R2007; AutoCAD refuses an older
+        // file that has it.
+        if self.dxf_version < DxfVersion::AC1021 {
+            if let ObjectType::DynamicBlock(value) = object {
+                if value.dxf_name.starts_with("ACSH_") {
+                    return true;
+                }
+            }
+        }
         // A save back to the version the drawing came from has no downgrade to
         // protect against, so the object stays. Only a save to another version
         // leaves it out.
