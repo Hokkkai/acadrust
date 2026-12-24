@@ -463,9 +463,59 @@ fn keep_own_fields(written: &mut Table, content: &Table, own: impl Fn(Handle) ->
             }
         }
     }
-    if written.field_handles.is_empty() {
-        written.field_handles = kept;
+    written.field_handles = kept;
+}
+
+/// The cells of the content that name a field it does not own get a copy.
+fn copy_foreign_fields(document: &mut CadDocument, content: Handle, own: impl Fn(Handle) -> bool) {
+    let Some(ObjectType::TableContent(object)) = document.objects.get(&content) else {
+        return;
+    };
+    let mut foreign = Vec::new();
+    for (r, row) in object.rows.iter().enumerate() {
+        for (c, cell) in row.cells.iter().enumerate() {
+            for (i, item) in cell.contents.iter().enumerate() {
+                if let Some(field) = item.field_handle.filter(|field| !own(*field)) {
+                    foreign.push((r, c, i, field));
+                }
+            }
+        }
     }
+    for (r, c, i, field) in foreign {
+        let Some(copy) = copy_field(document, field, content, 0) else {
+            continue;
+        };
+        if let Some(ObjectType::TableContent(object)) = document.objects.get_mut(&content) {
+            object.rows[r].cells[c].contents[i].field_handle = Some(copy);
+            object.field_handles.push(copy);
+        }
+    }
+}
+
+/// A copy of a field, with copies of the fields in it, for another owner.
+fn copy_field(
+    document: &mut CadDocument,
+    field: Handle,
+    owner: Handle,
+    depth: usize,
+) -> Option<Handle> {
+    // Fields are nested a few deep; a chain of a damaged file may be a circle.
+    if depth > 32 {
+        return None;
+    }
+    let Some(ObjectType::Field(from)) = document.objects.get(&field) else {
+        return None;
+    };
+    let mut copy = from.clone();
+    let handle = document.allocate_handle();
+    (copy.handle, copy.owner) = (handle, owner);
+    copy.child_fields = copy
+        .child_fields
+        .iter()
+        .filter_map(|child| copy_field(document, *child, handle, depth + 1))
+        .collect();
+    document.objects.insert(handle, ObjectType::Field(copy));
+    Some(handle)
 }
 
 /// Before a DXF write: every table record gets its content object and its
@@ -536,6 +586,9 @@ pub(crate) fn prepare_table_entity_roundtrip(document: &mut std::borrow::Cow<'_,
             written.common.xdictionary_handle = object.common.xdictionary_handle;
             *object = Box::new(*written);
         }
+        copy_foreign_fields(document, content, |field| {
+            owners.get(&field) == Some(&content)
+        });
         let geometry = match roundtrip_geometry(document, handle) {
             Some(geometry) => geometry,
             None => {
