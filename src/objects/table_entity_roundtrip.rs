@@ -448,18 +448,23 @@ fn is_broken(document: &CadDocument, table: Handle) -> bool {
     })
 }
 
-/// A cell of the content names a copy of its field, which the content owns:
-/// where the table's cell still has a field, the copy stays.
+/// A cell of the content names a copy of its field, which the content owns and
+/// lists: where the table's cell still has a field, the copy stays.
 fn keep_own_fields(written: &mut Table, content: &Table, own: impl Fn(Handle) -> bool) {
+    let mut kept = Vec::new();
     for (row, before) in written.rows.iter_mut().zip(&content.rows) {
         for (cell, before) in row.cells.iter_mut().zip(&before.cells) {
             for (item, before) in cell.contents.iter_mut().zip(&before.contents) {
                 if item.field_handle.is_some() {
                     let copy = before.field_handle.filter(|field| own(*field));
                     item.field_handle = copy.or(item.field_handle);
+                    kept.extend(copy);
                 }
             }
         }
+    }
+    if written.field_handles.is_empty() {
+        written.field_handles = kept;
     }
 }
 
