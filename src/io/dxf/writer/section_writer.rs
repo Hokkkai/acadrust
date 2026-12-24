@@ -12534,14 +12534,22 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 let layout = if legacy {
                     layout
                 } else {
-                    layout
-                        .and_then(|l| l.style.clone())
-                        .filter(|s| s.legacy_override_bits && s.override_flags != 0)
-                        .map(|style| {
-                            let mut cell = cell.clone();
-                            cell.style = Some(style);
-                            Cow::Owned(cell)
-                        })
+                    layout.and_then(|older| {
+                        let placement = |c: &TableCell| (c.rotation, c.block_scale, c.auto_fit);
+                        let styled = older
+                            .style
+                            .as_ref()
+                            .is_some_and(|s| s.legacy_override_bits && s.override_flags != 0);
+                        if !styled && placement(&older) == placement(cell) {
+                            return None;
+                        }
+                        let mut cell = cell.clone();
+                        (cell.rotation, cell.block_scale, cell.auto_fit) = placement(&older);
+                        if styled {
+                            cell.style = older.style.clone();
+                        }
+                        Some(Cow::Owned(cell))
+                    })
                 };
                 let cell = layout.as_deref().unwrap_or(cell);
                 let merged_range = index
