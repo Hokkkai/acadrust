@@ -587,7 +587,8 @@ fn mtext_parts(
                         let font = String::from_utf8_lossy(&text[at..at + length]);
                         at += length;
                         let charset = font.split('|').skip(1).find_map(|field| {
-                            field.strip_prefix('c').and_then(|number| number.parse().ok())
+                            let number = field.strip_prefix('c')?;
+                            number.parse().ok()
                         });
                         if let Some(charset) = charset {
                             next = match charset_encoding(charset) {
