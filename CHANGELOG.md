@@ -2,6 +2,7 @@
 
 ### Unreleased
 
+- **DXF: an array with replaced items keeps them in AutoCAD** - the status of an `ACDBASSOCARRAYMODIFYACTIONBODY` is written under code 90, as AutoCAD has it, and read there: it was under 70, so AutoCAD left the record out, and a DXF of AutoCAD lost the list of the items.
 - **DWG: lights, extruded and swept surfaces are marked in an older version** - a light before R2010, and an extruded or swept surface and the extrusion or sweep in a solid's history before R2007, has the ACAD pair `AcDbSavedByObjectVersion`, 0, as AutoCAD writes it. AutoCAD refused an R2004 DWG without it. In the newer form, in a DWG and a DXF, the pair is taken out again (#1850).
 - **Constraint groups: the nodes go by id from R2013 on** - an R2010 file lists them in any order, and AutoCAD hangs on an R2013 or later DWG, or crashes on such a DXF, that keeps it (#1903).
 - **DWG R14: a drawing keeps its layout dictionary and page setups** - `ACAD_LAYOUT` and the dictionaries of the page setups, plot styles, materials, colors and visual styles were left out of the named object dictionary when a later drawing was saved as R14, and AutoCAD's AUDIT found every layout missing. AutoCAD keeps them there (#1905).
