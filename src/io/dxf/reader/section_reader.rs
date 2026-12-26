@@ -54,15 +54,14 @@ fn parse_dxf_handle(value: &str) -> Handle {
         .unwrap_or(Handle::NULL)
 }
 
-/// Split a proxy binary into (data, string stream). A non-empty R2007+ string
-/// stream (96/162) is stored after the main data; empty in every drawing seen.
+/// Recover the trailing string stream from older acadrust output.
 fn split_proxy_text_data(binary: &[u8], text_data_bits: u32) -> (&[u8], &[u8]) {
     let text_len = (text_data_bits as usize).div_ceil(8).min(binary.len());
     binary.split_at(binary.len() - text_len)
 }
 
 /// The (data, string stream) of a binary proxy: the string stream's own
-/// `311` chunks when the record has them (AutoCAD from R2010), otherwise
+/// `311` chunks when the record has them (R2007 and later), otherwise
 /// the tail of the data, where earlier acadrust versions wrote it.
 fn proxy_streams<'b>(
     data: &'b [u8],
@@ -1377,6 +1376,16 @@ fn dynamic_dxf_value_set(
     }
 }
 
+/// The value set of a constraint parameter. Older output of this crate has it
+/// in groups 128 to 131, which are read as well.
+fn dynamic_dxf_constraint_value_set(
+    fields: &DynamicDxfFields,
+    section: &str,
+) -> BlockParameterValueSet {
+    let older = !fields.values(section, 128).is_empty();
+    dynamic_dxf_value_set(fields, section, 96, if older { 128 } else { 141 }, 307)
+}
+
 fn dynamic_dxf_constraint(fields: &DynamicDxfFields) -> BlockConstraintParameter {
     BlockConstraintParameter {
         parameter: dynamic_dxf_two_point(fields),
@@ -1391,7 +1400,7 @@ fn dynamic_dxf_linear_constraint(fields: &DynamicDxfFields) -> BlockLinearConstr
         expression_name: fields.text(section, 305),
         expression_description: fields.text(section, 306),
         value: fields.f64(section, 140),
-        value_set: dynamic_dxf_value_set(fields, section, 96, 128, 307),
+        value_set: dynamic_dxf_constraint_value_set(fields, section),
     }
 }
 
@@ -3692,6 +3701,7 @@ impl<'a> SectionReader<'a> {
         // BLOCK entity code 70 = the authoritative block-type flags
         // (1=anonymous, 2=has-attributes, 4=xref, 8=xref-overlay).
         let mut block_flags: i16 = 0;
+        let mut xref_unloaded = false;
 
         let mut point_reader = PointReader::new();
 
@@ -3734,6 +3744,9 @@ impl<'a> SectionReader<'a> {
                         block_flags = v;
                     }
                 }
+                // Bit 0 of BLOCK group 71 marks an unloaded xref. Group
+                // 70 may follow it, so check the block type at ENDBLK.
+                71 => xref_unloaded = pair.as_i16().is_some_and(|v| v & 1 != 0),
                 _ => {}
             }
         }
@@ -3821,8 +3834,11 @@ impl<'a> SectionReader<'a> {
                             // code 70 (the BLOCK_RECORD's code 70 is units).
                             block_record.flags.anonymous = (block_flags & 1) != 0;
                             block_record.flags.has_attributes = (block_flags & 2) != 0;
-                            block_record.flags.is_xref = (block_flags & 4) != 0;
+                            // Older files may set only bit 8 for an overlay.
+                            block_record.flags.is_xref = (block_flags & (4 | 8)) != 0;
                             block_record.flags.is_xref_overlay = (block_flags & 8) != 0;
+                            block_record.flags.is_xref_unloaded =
+                                block_record.flags.is_xref && xref_unloaded;
                             // The BLOCKS section is authoritative for marker
                             // identities. Keep missing source handles null so
                             // the post-read pass can assign fresh handles after
@@ -5011,7 +5027,7 @@ impl<'a> SectionReader<'a> {
                     expression_description: fields.text(section, 306),
                     angle: fields.f64(section, 140),
                     orientation_on_both_grips: fields.bool(section, 280),
-                    value_set: dynamic_dxf_value_set(&fields, section, 96, 128, 307),
+                    value_set: dynamic_dxf_constraint_value_set(&fields, section),
                 }))
             }
             "BLOCKDIAMETRICCONSTRAINTPARAMETER" | "BLOCKRADIALCONSTRAINTPARAMETER" => {
@@ -5025,7 +5041,7 @@ impl<'a> SectionReader<'a> {
                     expression_name: fields.text(section, 305),
                     expression_description: fields.text(section, 306),
                     distance: fields.f64(section, 140),
-                    value_set: dynamic_dxf_value_set(&fields, section, 96, 128, 307),
+                    value_set: dynamic_dxf_constraint_value_set(&fields, section),
                 };
                 if dxf_name == "BLOCKDIAMETRICCONSTRAINTPARAMETER" {
                     DynamicBlockData::DiametricConstraintParameter(Box::new(value))
@@ -11036,6 +11052,13 @@ impl<'a> SectionReader<'a> {
                     }
                 }
                 2 => appid.name = pair.value_string.clone(),
+                70 => {
+                    if let Some(flags) = pair.as_i16() {
+                        appid.xref_dependent = (flags & 0x10) != 0;
+                        appid.xref_resolved = (flags & 0x20) != 0;
+                        appid.xref_reference = (flags & 0x40) != 0;
+                    }
+                }
                 _ => {}
             }
         }
@@ -14506,10 +14529,10 @@ impl<'a> SectionReader<'a> {
                     280 => value.orientation_on_both_grips = pair.as_i16().unwrap_or(0) != 0,
                     307 => value.value_set.description = pair.value_string.clone(),
                     96 => value.value_set.flags = pair.as_i32().unwrap_or(0),
-                    128 => value.value_set.minimum = pair.as_double().unwrap_or(0.0),
-                    129 => value.value_set.maximum = pair.as_double().unwrap_or(0.0),
-                    130 => value.value_set.increment = pair.as_double().unwrap_or(0.0),
-                    131 => value.value_set.values.push(pair.as_double().unwrap_or(0.0)),
+                    128 | 141 => value.value_set.minimum = pair.as_double().unwrap_or(0.0),
+                    129 | 142 => value.value_set.maximum = pair.as_double().unwrap_or(0.0),
+                    130 | 143 => value.value_set.increment = pair.as_double().unwrap_or(0.0),
+                    131 | 144 => value.value_set.values.push(pair.as_double().unwrap_or(0.0)),
                     _ => {
                         self.try_read_common_entity_code(&pair, &mut common)?;
                     }

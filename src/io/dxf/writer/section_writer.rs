@@ -28,20 +28,6 @@ use super::stream_writer::{DxfStreamWriter, DxfStreamWriterExt};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-/// Sanitize a symbol table record name: strip control characters and
-/// characters forbidden by ACAD (`< > / \ " : ; ? * | , = \``).
-fn sanitize_symbol_name(name: &str) -> String {
-    name.chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(
-                    c,
-                    '<' | '>' | '/' | '\\' | '"' | ':' | ';' | '?' | '*' | '|' | ',' | '=' | '`'
-                )
-        })
-        .collect()
-}
-
 /// Whether a 2D heavy polyline can be down-saved as LWPOLYLINE.
 ///
 /// LWPOLYLINE cannot represent 3D polylines, polygon/polyface meshes or
@@ -2046,8 +2032,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         owner: Handle,
         document: &CadDocument,
     ) -> Result<()> {
-        // Sanitize name: strip control chars and characters forbidden in symbol table names
-        let name = sanitize_symbol_name(appid.name());
+        let name = appid.file_name();
         if name.is_empty() {
             return Ok(());
         }
@@ -2056,7 +2041,17 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         self.writer.write_subclass("AcDbSymbolTableRecord")?;
         self.writer.write_subclass("AcDbRegAppTableRecord")?;
         self.writer.write_string(2, &name)?;
-        self.writer.write_i16(70, 0)?;
+        let mut flags = 0;
+        if appid.xref_dependent {
+            flags |= 0x10;
+        }
+        if appid.xref_resolved {
+            flags |= 0x20;
+        }
+        if appid.xref_reference {
+            flags |= 0x40;
+        }
+        self.writer.write_i16(70, flags)?;
         self.write_table_xdata(document, appid.handle, &[])?;
         Ok(())
     }
@@ -2492,7 +2487,10 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         if block_record.flags.has_attributes {
             flags |= 2; // has attribute definitions
         }
-        if block_record.flags.is_xref {
+        // An overlay needs both the xref bit and the overlay bit, even
+        // when the caller supplied only the latter.
+        let is_xref = block_record.flags.is_xref || block_record.flags.is_xref_overlay;
+        if is_xref {
             flags |= 4; // xref
         }
         if block_record.flags.is_xref_overlay {
@@ -2529,6 +2527,9 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         self.writer.write_subclass("AcDbBlockBegin")?;
         self.writer.write_string(2, block_record.name())?;
         self.writer.write_i16(70, flags)?;
+        if is_xref && block_record.flags.is_xref_unloaded {
+            self.writer.write_i16(71, 1)?;
+        }
         self.writer.write_double(10, block_record.base_point.x)?;
         self.writer.write_double(20, block_record.base_point.y)?;
         self.writer.write_double(30, block_record.base_point.z)?;
@@ -2555,7 +2556,6 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         // the next open. Skip the entity loop entirely, leaving only the
         // BLOCK/ENDBLK markers — matching the DWG writer (see
         // `DwgObjectWriter::write_block_entities`).
-        let is_xref = block_record.flags.is_xref || block_record.flags.is_xref_overlay;
         if !is_xref
             && !block_record.is_model_space()
             && !block_record.name().eq_ignore_ascii_case("*Paper_Space")
@@ -3055,7 +3055,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                     self.writer.write_double(140, value.angle)?;
                     self.writer
                         .write_bool(280, value.orientation_on_both_grips)?;
-                    self.write_dynamic_value_set_dxf(&value.value_set, 96, 128, 175, 307)?;
+                    self.write_dynamic_value_set_dxf(&value.value_set, 96, 141, 175, 307)?;
                 } else if let Some(cpp_name) = data.entity_cpp_name() {
                     self.writer.write_subclass(cpp_name)?;
                 }
@@ -3392,7 +3392,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         self.writer
             .write_string(306, &value.expression_description)?;
         self.writer.write_double(140, value.value)?;
-        self.write_dynamic_value_set_dxf(&value.value_set, 96, 128, 175, 307)?;
+        self.write_dynamic_value_set_dxf(&value.value_set, 96, 141, 175, 307)?;
         Ok(())
     }
 
@@ -3751,8 +3751,8 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 }
             }
             DynamicBlockData::ProxyNode(value) => {
+                // AutoCAD refuses a marker of its own class here.
                 self.write_dynamic_eval_dxf(value)?;
-                self.writer.write_subclass("AcDbDynamicBlockProxyNode")?;
             }
             DynamicBlockData::GripLocationComponent(value) => {
                 self.write_dynamic_eval_dxf(&value.eval)?;
@@ -3792,11 +3792,12 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             DynamicBlockData::PolarGrip(value)
             | DynamicBlockData::RotationGrip(value)
             | DynamicBlockData::VisibilityGrip(value)
-            | DynamicBlockData::XYGrip(value)
-            | DynamicBlockData::PropertiesTableGrip(value) => {
+            | DynamicBlockData::XYGrip(value) => {
                 self.write_dynamic_grip_dxf(value)?;
                 self.writer.write_subclass(&object.cpp_class_name)?;
             }
+            // AutoCAD refuses a marker of its own class here.
+            DynamicBlockData::PropertiesTableGrip(value) => self.write_dynamic_grip_dxf(value)?,
             DynamicBlockData::AlignmentParameter(value) => {
                 self.write_dynamic_two_point_dxf(&value.parameter)?;
                 self.writer.write_subclass("AcDbBlockAlignmentParameter")?;
@@ -3913,7 +3914,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 self.writer.write_double(140, value.angle)?;
                 self.writer
                     .write_bool(280, value.orientation_on_both_grips)?;
-                self.write_dynamic_value_set_dxf(&value.value_set, 96, 128, 175, 307)?;
+                self.write_dynamic_value_set_dxf(&value.value_set, 96, 141, 175, 307)?;
             }
             DynamicBlockData::DiametricConstraintParameter(value)
             | DynamicBlockData::RadialConstraintParameter(value) => {
@@ -3923,7 +3924,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                 self.writer
                     .write_string(306, &value.expression_description)?;
                 self.writer.write_double(140, value.distance)?;
-                self.write_dynamic_value_set_dxf(&value.value_set, 96, 128, 175, 307)?;
+                self.write_dynamic_value_set_dxf(&value.value_set, 96, 141, 175, 307)?;
             }
             DynamicBlockData::AlignedConstraintParameter(value)
             | DynamicBlockData::LinearConstraintParameter(value)
@@ -7202,15 +7203,15 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             let text_bits = text_payload.bit_count as i64;
             if v2010 {
                 self.writer.write_i64(162, text_bits)?;
-                // AutoCAD writes the string stream in its own 311 chunks,
-                // ahead of the data.
-                for chunk in text_payload.data().chunks(127) {
-                    self.writer.write_binary(311, chunk)?;
-                }
-                text_written = true;
             } else {
                 self.writer.write_i32(96, text_bits as i32)?;
             }
+            // R2007 also stores strings in 311 groups before the 93/310
+            // data stream. Only the bit-count codes change in R2010.
+            for chunk in text_payload.data().chunks(127) {
+                self.writer.write_binary(311, chunk)?;
+            }
+            text_written = true;
         }
         if v2010 {
             self.writer.write_i64(161, payload.bit_count as i64)?;
@@ -7219,9 +7220,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         }
         let mut data = payload.data();
         if !text_written {
-            // No R2007 sample with a non-empty string stream is known; keep
-            // it lossless by appending it after the main data (split again
-            // on read).
+            // Keep the existing fallback for layouts without a string count.
             data.extend_from_slice(&text_payload.data());
         }
         for chunk in data.chunks(127) {
