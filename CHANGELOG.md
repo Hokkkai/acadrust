@@ -2,6 +2,10 @@
 
 ### Unreleased
 
+- **DWG and DXF: an application name from an external reference keeps its `|` and its block** - `REF|TAG` was saved as the local `REFTAG`, away from the extended data that names it. The external reference flags are kept as well (#1913).
+- **DXF: an unloaded external reference stays unloaded** - in group 71 of the BLOCK, and an overlay has the reference bit beside its own in group 70 (#1915).
+- **DWG R2018: a multiline attribute keeps its own insertion point** - it was replaced by the one worked out from its MTEXT, which only the older versions need (#1919).
+- **DXF R2007: the strings of a proxy are in group 311, ahead of the data** - as from R2010 on; they were appended to the data (#1921).
 - **DWG and DXF before R2010: a polyline keeps its vertex ids** - by which constraints name its edges: they go into the `ACAD_XREC_ROUNDTRIP` record, as AutoCAD writes them, and are read from it. AutoCAD's AUDIT found an error for each constrained edge of an older file (#1907).
 - **DWG R14: a drawing keeps its layout dictionary and page setups** - `ACAD_LAYOUT` and the dictionaries of the page setups, plot styles, materials, colors and visual styles were left out of the named object dictionary when a later drawing was saved as R14, and AutoCAD's AUDIT found every layout missing. AutoCAD keeps them there (#1905).
 - **Constraint groups: the nodes go by id from R2013 on** - an R2010 file lists them in any order, and AutoCAD hangs on an R2013 or later DWG that keeps it, and refuses such a DXF (#1903).
