@@ -504,6 +504,16 @@ impl DwgMergedReader {
     //  Text reads — from text reader for R2007+, main for pre-R2007
     // ════════════════════════════════════════════════════════════════════════
 
+    /// The text of an MTEXT, whose fonts may name another code page before
+    /// R2007.
+    pub(crate) fn read_mtext_text(&mut self) -> String {
+        if self.dxf_version >= DxfVersion::AC1021 {
+            self.read_variable_text()
+        } else {
+            self.main.read_legacy_mtext()
+        }
+    }
+
     /// Read a variable-length text string.
     ///
     /// For R2007+, this reads from the separate text stream (UTF-16LE).
