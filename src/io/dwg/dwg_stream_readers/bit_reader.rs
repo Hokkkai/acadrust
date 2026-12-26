@@ -990,6 +990,13 @@ impl DwgBitReader {
         )
     }
 
+    /// [`Self::read_legacy_text`] for the text of an MTEXT.
+    pub(crate) fn read_legacy_mtext(&mut self) -> String {
+        let length = self.read_bit_short().max(0) as usize;
+        let bytes = self.read_bytes(length);
+        crate::io::dxf::code_page::decode_legacy_mtext(&bytes, self.encoding)
+    }
+
     /// Whether this reader has a separate R2007+ string stream to read text
     /// from.
     pub(crate) fn has_text_stream(&self) -> bool {
